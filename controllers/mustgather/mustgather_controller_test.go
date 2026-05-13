@@ -484,7 +484,9 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		{
-			name: "reconcile_job_not_found_user_secret_missing_no_requeue",
+			// Regression test for: MustGather silently fails when caseManagementAccountSecretRef
+			// points to a Secret that doesn't exist. The error must be reflected in CR status.
+			name: "reconcile_job_not_found_user_secret_missing_surfaces_error_in_cr_status",
 			setupEnv: func(t *testing.T) {
 				t.Setenv("OPERATOR_IMAGE", "img")
 			},
@@ -510,10 +512,28 @@ func TestReconcile(t *testing.T) {
 				}
 				return []client.Object{mg, cv}
 			},
-			interceptors:   func() interceptClient { return interceptClient{} },
-			expectError:    false,
-			expectResult:   reconcile.Result{},
-			postTestChecks: func(t *testing.T, cl client.Client) {},
+			interceptors: func() interceptClient { return interceptClient{} },
+			expectError:  true,
+			expectResult: reconcile.Result{},
+			postTestChecks: func(t *testing.T, cl client.Client) {
+				out := &mustgatherv1alpha1.MustGather{}
+				if err := cl.Get(context.TODO(), types.NamespacedName{Name: "example-mustgather", Namespace: "ns"}, out); err != nil {
+					t.Fatalf("failed to get MustGather after reconcile: %v", err)
+				}
+				if len(out.Status.Conditions) == 0 {
+					t.Fatalf("expected error condition to be set on MustGather status when secret is missing, got no conditions")
+				}
+				found := false
+				for _, c := range out.Status.Conditions {
+					if c.Type == "ReconcileError" && c.Status == "True" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected ReconcileError=True condition when secret is missing, got: %+v", out.Status.Conditions)
+				}
+			},
 		},
 		{
 			name: "reconcile_job_active_updates_status_running",
